@@ -21,6 +21,9 @@ import { createApi } from "./api/routes.js";
 import { createMcpServer } from "./mcp/server.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 
+// Comment-line interval on idle SSE streams; well under mcp-remote's ~300s body timeout.
+const SSE_KEEPALIVE_MS = 25_000;
+
 async function main(): Promise<void> {
   console.log("╔══════════════════════════════════════════╗");
   console.log("║           Open Brain v1.0.0              ║");
@@ -93,13 +96,26 @@ async function main(): Promise<void> {
       const sessionId = transport.sessionId;
       transports.set(sessionId, transport);
 
+      let keepalive: ReturnType<typeof setInterval> | undefined;
       res.on("close", () => {
+        if (keepalive) clearInterval(keepalive);
         transports.delete(sessionId);
         console.log(`[mcp] SSE session ${sessionId} closed`);
       });
 
       const server = createMcpServer();
       await server.connect(transport);
+
+      // Keepalive: an idle SSE stream writes nothing, so clients with a body
+      // timeout (mcp-remote / undici, ~300s) kill and reconnect it, and the
+      // bridge occasionally exits instead of reconnecting. An SSE comment line
+      // is ignored by every EventSource parser. Started AFTER connect(),
+      // because the transport writes the response headers in start().
+      if (!res.writableEnded) {
+        keepalive = setInterval(() => {
+          if (!res.writableEnded) res.write(": keepalive\n\n");
+        }, SSE_KEEPALIVE_MS);
+      }
       console.log(`[mcp] SSE session ${sessionId} connected`);
       return;
     }
