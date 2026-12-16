@@ -10,6 +10,14 @@
  * give the same answer for the same input.
  */
 
+import {
+  LESSON_VALUES,
+  isLocationLike,
+  isTagLine,
+  parseTagLine,
+  type LessonValue,
+} from "../db/tagline.js";
+
 export interface CaptureWarning {
   field: string;
   reason:
@@ -17,7 +25,9 @@ export interface CaptureWarning {
     | "deprecated_top_level"
     | "wrong_type"
     | "embedding_truncated"
-    | "default_source_used";
+    | "default_source_used"
+    | "no_lesson"
+    | "unrecognised_lesson";
   message: string;
   suggestion?: string;
 }
@@ -65,7 +75,171 @@ const KNOWN_TOP_LEVEL = new Set([
   "supersedes",
   "idempotency_key",
   "metadata",
+  // S615 (Option B): the tag columns as TYPED capture fields. See applyTagFields.
+  "class",
+  "lesson",
+  "incorporated_into",
+  "duplicate_of",
 ]);
+
+/** The typed tag fields a capture may carry (S615). Session is NOT one: it is derived from `source` (S281). */
+export interface TagFields {
+  class?: string;
+  lesson?: LessonValue;
+  incorporated_into?: string;
+  duplicate_of?: string;
+}
+
+const RX_CLASS_VALUE = /^[a-z0-9-]+$/;
+const RX_DUP_VALUE = /^[0-9a-f]{4,36}$/;
+const RX_UUID_VALUE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Validate the typed tag fields. Throws CaptureValidationError (= 400 / MCP isError) on a
+ * bad value: unlike an unknown key, a typed field the caller clearly MEANT and the server
+ * cannot store is a caller bug, and storing NULL in its place is the silent loss Option B
+ * exists to end.
+ */
+export function readTagFields(body: Record<string, unknown>): TagFields {
+  const out: TagFields = {};
+  const str = (k: string): string | undefined => {
+    const v = body[k];
+    if (v === undefined) return undefined;
+    if (typeof v !== "string" || v.trim().length === 0) {
+      throw new CaptureValidationError(`${k} must be a non-empty string`);
+    }
+    return v.trim();
+  };
+  const cls = str("class");
+  if (cls !== undefined) {
+    if (!RX_CLASS_VALUE.test(cls)) {
+      throw new CaptureValidationError(`class must be kebab-case ([a-z0-9-]+), got '${cls}'`);
+    }
+    out.class = cls;
+  }
+  const lesson = str("lesson");
+  if (lesson !== undefined) {
+    if (!(LESSON_VALUES as readonly string[]).includes(lesson)) {
+      throw new CaptureValidationError(
+        `lesson must be one of ${LESSON_VALUES.join(", ")}; got '${lesson}'` +
+          (lesson === "obsolete" ? " (use 'retired')" : ""),
+      );
+    }
+    out.lesson = lesson as LessonValue;
+  }
+  const inc = str("incorporated_into");
+  if (inc !== undefined) {
+    if (/\s/.test(inc) || !isLocationLike(inc)) {
+      throw new CaptureValidationError(
+        `incorporated_into must be a location (a path, file or #anchor, no spaces), got '${inc}'`,
+      );
+    }
+    out.incorporated_into = inc;
+  }
+  const dup = str("duplicate_of");
+  if (dup !== undefined) {
+    const lower = dup.toLowerCase();
+    if (RX_UUID_VALUE.test(lower)) out.duplicate_of = lower.slice(0, 8);
+    else if (RX_DUP_VALUE.test(lower)) out.duplicate_of = lower;
+    else {
+      throw new CaptureValidationError(
+        `duplicate_of must be a thought id or its hex prefix (4+ chars), got '${dup}'`,
+      );
+    }
+  }
+  return out;
+}
+
+/**
+ * Render typed tag fields INTO line 1 (S615, Option B; the tag line as a rendered
+ * projection, ruled C1 at S278). The stored tag line stays the one input every reader
+ * and the write-path parser already use, so nothing downstream changes -- the caller
+ * just stops hand-formatting it.
+ *
+ * - No typed fields: content is returned untouched.
+ * - Line 1 is NOT a tag line: the rendered tokens are prepended to it,
+ *   `class:x lesson:y — <original line 1>` (the S204 standard shape).
+ * - Line 1 IS a tag line: a field the line already states must AGREE, or the capture is
+ *   refused (two values for one fact is exactly what "one truth, one display" forbids).
+ *   A field the line does not state is inserted at the front, class first, so it is the
+ *   first `class:` token the miners see.
+ */
+export function applyTagFields(content: string, f: TagFields): string {
+  const keys = Object.keys(f) as (keyof TagFields)[];
+  if (keys.length === 0) return content;
+
+  const nl = content.indexOf("\n");
+  const line1 = nl === -1 ? content : content.slice(0, nl);
+  const rest = nl === -1 ? "" : content.slice(nl);
+
+  const tokens = (missing: TagFields): string[] => {
+    const t: string[] = [];
+    if (missing.class) t.push(`class:${missing.class}`);
+    if (missing.lesson) t.push(`lesson:${missing.lesson}`);
+    if (missing.incorporated_into) t.push(`incorporated:${missing.incorporated_into}`);
+    if (missing.duplicate_of) t.push(`duplicate-of:${missing.duplicate_of}`);
+    return t;
+  };
+
+  if (!isTagLine(line1)) {
+    return `${tokens(f).join(" ")} — ${line1}${rest}`;
+  }
+
+  const parsed = parseTagLine(line1);
+  const stated: Record<keyof TagFields, string | null> = {
+    class: parsed.class,
+    lesson: parsed.lesson,
+    incorporated_into: parsed.incorporated_into,
+    duplicate_of: parsed.duplicate_of_ref,
+  };
+  const missing: TagFields = {};
+  for (const k of keys) {
+    const want = f[k] as string;
+    const have = stated[k];
+    if (have === null) {
+      (missing as Record<string, string>)[k] = want;
+      continue;
+    }
+    const agrees = k === "duplicate_of"
+      ? have.startsWith(want) || want.startsWith(have)
+      : have === want;
+    if (!agrees) {
+      throw new CaptureValidationError(
+        `${k} '${want}' conflicts with the tag line, which says '${have}'. ` +
+          `Pass the field OR write it in line 1, not two different values.`,
+      );
+    }
+  }
+  const add = tokens(missing);
+  return add.length === 0 ? content : `${add.join(" ")} ${line1}${rest}`;
+}
+
+/**
+ * Option A of S615: tell the writer what the lesson column will hold, every capture.
+ * A missing or unrecognised lesson used to become a silent NULL -- 4 of 240 captures in
+ * the 30 days before S615. Informational, NOT escalated in strict mode (as for
+ * `default_source_used`): making `lesson` mandatory would be an API contract change.
+ */
+export function lessonWarnings(content: string): CaptureWarning[] {
+  const line1 = content.split("\n", 1)[0] ?? "";
+  const parsed = parseTagLine(content);
+  if (parsed.lesson !== null) return [];
+  const raw = /\blesson:([^\s,;|\]]+)/.exec(line1);
+  if (raw) {
+    return [{
+      field: "lesson",
+      reason: "unrecognised_lesson",
+      message: `'lesson:${raw[1]}' is not one of the six values, so the lesson column was stored as NULL.`,
+      suggestion: `Use one of ${LESSON_VALUES.join(", ")} (pass 'lesson' as a field, or fix line 1).`,
+    }];
+  }
+  return [{
+    field: "lesson",
+    reason: "no_lesson",
+    message: "No lesson was given, so the lesson column is NULL and the reflection loop cannot route this row.",
+    suggestion: `Pass 'lesson' (one of ${LESSON_VALUES.join(", ")}); use 'n/a' when the thought is not a lesson.`,
+  }];
+}
 
 /**
  * Top-level keys that *used* to be accepted as bare fields by older clients
@@ -175,10 +349,14 @@ export function validateCaptureInput(
     warnings.push(w);
   };
 
-  const content = body.content;
-  if (typeof content !== "string" || content.trim().length === 0) {
+  const rawContent = body.content;
+  if (typeof rawContent !== "string" || rawContent.trim().length === 0) {
     throw new CaptureValidationError("content is required and must be a non-empty string");
   }
+  // S615 Option B: typed tag fields are rendered into line 1 BEFORE anything else reads
+  // the content, so the embedding, the dedup hash and the column parse all see one text.
+  const content = applyTagFields(rawContent, readTagFields(body));
+  warnings.push(...lessonWarnings(content));
 
   const source =
     body.source === undefined
@@ -426,4 +604,24 @@ function strictOptionalString(
     throw new CaptureValidationError(`${key} must be a non-empty string`);
   }
   return v;
+}
+
+/**
+ * S615: what the row ACTUALLY holds, echoed on every capture response, so a writer sees
+ * the stored columns instead of trusting that its tag line parsed. Keys always present.
+ */
+export function storedColumns(r: {
+  class?: string | null;
+  lesson?: string | null;
+  session?: number | null;
+  incorporated_into?: string | null;
+  duplicate_of?: string | null;
+}): Record<string, string | number | null> {
+  return {
+    class: r.class ?? null,
+    lesson: r.lesson ?? null,
+    session: r.session ?? null,
+    incorporated_into: r.incorporated_into ?? null,
+    duplicate_of: r.duplicate_of ?? null,
+  };
 }

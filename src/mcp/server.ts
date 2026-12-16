@@ -34,6 +34,7 @@ import {
   CaptureValidationError,
   formatWarnings,
   logWarnings,
+  storedColumns,
 } from "../api/validation.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -203,6 +204,25 @@ export function createMcpServer(): Server {
               type: "string",
               description: "User who created this thought (optional, for multi-developer provenance)",
             },
+            class: {
+              type: "string",
+              description:
+                "Tag column (S615). Kebab-case class, e.g. 'verification-discipline'. Rendered into line 1 for you.",
+            },
+            lesson: {
+              type: "string",
+              enum: ["open", "incorporated", "duplicate", "retired", "converted", "n/a"],
+              description:
+                "Tag column (S615). The lesson's disposition; 'n/a' when the thought is not a lesson. A capture with no lesson is accepted with a warning.",
+            },
+            incorporated_into: {
+              type: "string",
+              description: "Tag column (S615). Where the lesson landed: a path, file or #anchor.",
+            },
+            duplicate_of: {
+              type: "string",
+              description: "Tag column (S615). Id (or 8+ hex prefix) of the thought this duplicates.",
+            },
             idempotency_key: {
               type: "string",
               description:
@@ -288,6 +308,14 @@ export function createMcpServer(): Server {
                     type: "string",
                     description: "The thought content (raw text)",
                   },
+                  class: { type: "string", description: "Tag column (S615), kebab-case." },
+                  lesson: {
+                    type: "string",
+                    enum: ["open", "incorporated", "duplicate", "retired", "converted", "n/a"],
+                    description: "Tag column (S615); 'n/a' when not a lesson.",
+                  },
+                  incorporated_into: { type: "string", description: "Tag column (S615): a path, file or #anchor." },
+                  duplicate_of: { type: "string", description: "Tag column (S615): id or hex prefix." },
                 },
                 required: ["content"],
               },
@@ -504,6 +532,8 @@ export function createMcpServer(): Server {
                 people: (fullMetadata.people as string[] | undefined) ?? autoMetadata.people,
                 action_items: autoMetadata.action_items,
                 captured_at: result.created_at.toISOString(),
+                // S615: the tag columns as STORED -- check them, not the tag line.
+                columns: storedColumns(result),
                 warnings: input.warnings,
               },
               null,
@@ -713,6 +743,7 @@ export function createMcpServer(): Server {
             metadata: r.metadata,
             captured_at: r.created_at.toISOString(),
             deduplicated,
+            columns: storedColumns(r),
             warnings: batch.items[i]?.warnings ?? [],
           }));
 
