@@ -206,19 +206,34 @@ export function parseTagLine(content: string): TagLineColumns {
  * positives -- which is a fact about today's vocabulary, so re-measure before
  * widening it again rather than assuming it stays true.
  */
-const RX_SOURCE_KW = /session-(\d{1,4})/i;
-const RX_SOURCE_BARE = /(?<![A-Za-z0-9])s(\d{1,4})(?![0-9])/i;
+// *** S615 (workshop task_1797453304939): TWO REFUSALS, both found by the OB1 lesson
+// cleanup's dry run, where every planned write went through this function first. ***
+//  - `session-2026-06-02` is a DATE, not session 2026: a `session-` number followed by
+//    `-DD` is refused (the negative lookahead below).
+//  - `pre-S57-import` names a BOUND ("before S57"), not the capture session: a bare
+//    `s<n>` directly after `pre-` is skipped, and the scan moves on to any LATER token.
+// Measured before merging, old vs new resolveSession over all 2,223 live rows: exactly 6
+// change (4 pre-S57-import, 2 cowork-session-2026-06-02), the 6 the cleanup held. A 7th
+// pre-S57-import row does not move: its own tag line also says S57.
+// `(?!\d|-\d\d)`, not `(?!-\d\d)`: without the `\d`, the engine backtracks `2026` to
+// `202` (followed by `6`, not `-DD`) and returns session 202. Caught by the S615 test.
+const RX_SOURCE_KW = /session-(\d{1,4})(?!\d|-\d\d)/i;
+const RX_SOURCE_BARE = /(?<![A-Za-z0-9])s(\d{1,4})(?![0-9])/gi;
+const RX_PRE_BOUND = /pre-$/i;
 
 /** Capture session from a free-text `metadata.source`. NULL = not stated. */
 export function parseSourceSession(source?: string | null): number | null {
   if (!source) return null;
-  for (const rx of [RX_SOURCE_KW, RX_SOURCE_BARE]) {
-    const m = rx.exec(source);
-    if (m) {
-      const n = Number(m[1]);
-      // Same lower bound and same refusal of an upper bound as parseTagLine.
-      if (n >= 1) return n;
-    }
+  const kw = RX_SOURCE_KW.exec(source);
+  if (kw) {
+    const n = Number(kw[1]);
+    // Same lower bound and same refusal of an upper bound as parseTagLine.
+    if (n >= 1) return n;
+  }
+  for (const m of source.matchAll(RX_SOURCE_BARE)) {
+    if (RX_PRE_BOUND.test(source.slice(0, m.index))) continue;
+    const n = Number(m[1]);
+    if (n >= 1) return n;
   }
   return null;
 }

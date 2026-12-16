@@ -267,6 +267,28 @@ describe("parseSourceSession — the capture session, from metadata.source", () 
       expect(parseSourceSession(src)).toBeNull();
     });
 
+  // S615 (workshop task_1797453304939). Two live shapes the source parser misread, found by
+  // the OB1 lesson cleanup's dry run. Both are NOT session references, so both must fall
+  // through to the tag line -- which says S54/S55 and S81 for the 6 rows involved.
+  it.each(["pre-S57-import", "pre-s57-import", "imported pre-S57"])(
+    "refuses %s -- `pre-S57` is a BOUND, not the capture session", (src) => {
+      expect(parseSourceSession(src)).toBeNull();
+    });
+
+  it.each(["cowork-session-2026-06-02", "session-2026-12-16"])(
+    "refuses %s -- a DATE after `session-` is not a session number", (src) => {
+      expect(parseSourceSession(src)).toBeNull();
+    });
+
+  it("still takes a real session token that follows a refused bound", () => {
+    expect(parseSourceSession("pre-S57-import-redone-S615")).toBe(615);
+  });
+
+  it("still reads session-NNN followed by a word, and a 4-digit session not followed by a date", () => {
+    expect(parseSourceSession("session-615-clawdferret")).toBe(615);
+    expect(parseSourceSession("session-1001-x")).toBe(1001);
+  });
+
   it("refuses null/empty/absent rather than guessing", () => {
     expect(parseSourceSession(null)).toBeNull();
     expect(parseSourceSession(undefined)).toBeNull();
