@@ -31,6 +31,7 @@ import {
   CaptureValidationError,
   logWarnings,
   isStrictIngestEnabled,
+  storedColumns,
 } from "./validation.js";
 
 /** Upper bound on one /memories/list page. `total` is always returned, so a caller can page past it. */
@@ -188,6 +189,8 @@ export function createApi(): Hono {
         // True when this request duplicated a recent identical capture and the ORIGINAL
         // row was returned. Not an error: it is what makes retrying a timeout safe.
         deduplicated,
+        // S615: the tag columns as STORED, so the caller sees what parsed.
+        columns: storedColumns(result),
         warnings: input.warnings,
       });
     } catch (err) {
@@ -263,6 +266,7 @@ export function createApi(): Hono {
           project: r.project,
           captured_at: r.created_at.toISOString(),
           deduplicated,
+          columns: storedColumns(r),
           warnings: batch.items[i]?.warnings ?? [],
         })),
       });

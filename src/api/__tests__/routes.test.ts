@@ -193,6 +193,44 @@ describe("REST API Routes", () => {
     expect(body.project).toBe("plan-forge");
   });
 
+  // S615 Option B: the typed fields reach the stored content, and the response echoes the
+  // columns the row actually holds.
+  it("POST /memories renders typed tag fields into line 1 and echoes the stored columns", async () => {
+    mockCaptureThought.mockResolvedValueOnce({
+      row: {
+        id: "abc-124", content: "x", metadata: {}, project: null, created_at: new Date(),
+        class: "seam-integrity", lesson: "open", session: 615, incorporated_into: null, duplicate_of: null,
+      },
+      deduplicated: false,
+    });
+
+    const res = await app.request("/memories", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        content: "A HEADLINE\n\nbody", source: "session-615-x", class: "seam-integrity", lesson: "open",
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(mockCaptureThought.mock.calls.at(-1)![1]).toBe(
+      "class:seam-integrity lesson:open — A HEADLINE\n\nbody",
+    );
+    const body = (await res.json()) as { columns: Record<string, unknown> };
+    expect(body.columns).toEqual({
+      class: "seam-integrity", lesson: "open", session: 615, incorporated_into: null, duplicate_of: null,
+    });
+  });
+
+  it("POST /memories refuses a lesson outside the six with a 400", async () => {
+    const res = await app.request("/memories", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "H", source: "s1", lesson: "pending" }),
+    });
+    expect(res.status).toBe(400);
+  });
+
   it("POST /memories returns 400 for invalid supersedes UUID", async () => {
     const res = await app.request("/memories", {
       method: "POST",

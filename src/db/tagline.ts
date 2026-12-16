@@ -128,7 +128,7 @@ export function isTagLine(line: string): boolean {
  * error that only becomes visible once the value has a column, so it is refused
  * here rather than stored and puzzled over later.
  */
-function isLocationLike(v: string): boolean {
+export function isLocationLike(v: string): boolean {
   if (RX_SESSION_REF.test(v)) return false;
   return v.includes("/") || v.includes(".") || v.includes("#");
 }
