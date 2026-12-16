@@ -368,6 +368,14 @@ export function createApi(): Hono {
           project: r.project,
           created_by: r.created_by,
           created_at: r.created_at.toISOString(),
+          // S615: the migration-006 tag columns, so a caller can read the column
+          // instead of re-parsing line 1 (workshop closeout/run.py lesson_state).
+          // `?? null` keeps the keys present: an absent key would read as an older API.
+          class: r.class ?? null,
+          lesson: r.lesson ?? null,
+          session: r.session ?? null,
+          incorporated_into: r.incorporated_into ?? null,
+          duplicate_of: r.duplicate_of ?? null,
         })),
       });
     } catch (err) {

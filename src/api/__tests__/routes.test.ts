@@ -112,6 +112,41 @@ describe("REST API Routes", () => {
     expect(body.offset).toBe(0);
   });
 
+  // S615 (workshop task_1788439467450): the tag columns reach the response, and the
+  // keys are present even when NULL -- an absent key is how a caller recognises an
+  // OLDER API and falls back to line 1.
+  it("POST /memories/list returns project and the tag columns, NULL as null", async () => {
+    mockListThoughts.mockResolvedValueOnce([
+      {
+        id: "a", content: "x", metadata: {}, project: "p", created_at: new Date(),
+        class: "seam-integrity", lesson: "retired", session: 615,
+        incorporated_into: "Conventions/x.md", duplicate_of: null,
+      },
+      { id: "b", content: "y", metadata: {}, created_at: new Date() },
+    ]);
+    mockCountThoughts.mockResolvedValueOnce(2);
+
+    const body = (await (await listRequest({})).json()) as {
+      results: Record<string, unknown>[];
+    };
+    const [a, b] = body.results;
+    expect(a).toMatchObject({
+      project: "p", class: "seam-integrity", lesson: "retired", session: 615,
+      incorporated_into: "Conventions/x.md", duplicate_of: null,
+    });
+    for (const k of ["class", "lesson", "session", "incorporated_into", "duplicate_of"]) {
+      expect(b).toHaveProperty(k, null);
+    }
+  });
+
+  it("POST /memories/list passes class and lesson through as filters", async () => {
+    mockListThoughts.mockResolvedValueOnce([]);
+    mockCountThoughts.mockResolvedValueOnce(0);
+
+    await listRequest({ class: "x", lesson: "open", limit: 10 });
+    expect(mockListThoughts.mock.calls[0]![1]).toEqual({ class: "x", lesson: "open" });
+  });
+
   it("POST /memories/list defaults to 50/0 and clamps bad or oversized values", async () => {
     mockListThoughts.mockResolvedValue([]);
     mockCountThoughts.mockResolvedValue(0);
