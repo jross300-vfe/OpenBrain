@@ -64,6 +64,15 @@ export interface ListFilters {
   include_archived?: boolean;
   /** Case-insensitive substring match against the first line of content (the tags: line). */
   tags_contain?: string;
+  /**
+   * EXACT match on the migration-006 `class` column (S615). Lets a caller AND a class with
+   * a lesson state server-side. Do NOT emulate this with `tags_contain: "class:X lesson:Y"`:
+   * that only works because concat_ws happens to emit class before lesson with one space,
+   * an undeclared coupling to field order that breaks silently on a reorder.
+   */
+  class?: string;
+  /** EXACT match on the migration-006 `lesson` column (S615). */
+  lesson?: string;
 }
 
 // --- Capture idempotency -------------------------------------------
@@ -334,6 +343,22 @@ function buildListConditions(filters: ListFilters): {
     params.push(filters.created_by);
   }
 
+  // S615: first-class column filters. Equality on the column only -- a row whose
+  // tag line says `lesson:open` but whose column is NULL does NOT match, by design:
+  // this filter answers "what does the COLUMN say", and tags_contain stays the
+  // line-or-column union for callers that need the wider net.
+  if (filters.class) {
+    idx++;
+    conditions.push(`class = $${idx}`);
+    params.push(filters.class);
+  }
+
+  if (filters.lesson) {
+    idx++;
+    conditions.push(`lesson = $${idx}`);
+    params.push(filters.lesson);
+  }
+
   if (filters.tags_contain) {
     idx++;
     // M3 (S280) — READ THE COLUMNS, not only the string.
@@ -399,7 +424,10 @@ export async function listThoughts(
   params.push(limit, offset);
 
   const { rows } = await pool.query<ThoughtRow>(
-    `SELECT id, content, metadata, created_by, created_at
+    // S615: project and the tag-line columns are SELECTED here so the route can return
+    // them. Before S615 the route mapped `project` from a row that never carried it
+    // (always undefined on the wire) and dropped the columns at this SELECT.
+    `SELECT id, content, metadata, project, created_by, created_at, ${TAGLINE_COLS}
      FROM thoughts
      WHERE ${whereClause}
      ORDER BY created_at DESC

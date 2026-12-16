@@ -205,6 +205,47 @@ describe("listThoughts", () => {
     expect(sql).toContain("created_by =");
   });
 
+  // S615: the tag columns and project are SELECTED, so /memories/list can return them.
+  it("selects project and the migration-006 tag columns", async () => {
+    const { pool, mockQuery } = createMockPool();
+    mockQuery.mockResolvedValueOnce({ rows: [] });
+
+    await listThoughts(pool, {});
+
+    const sql = mockQuery.mock.calls[0]![0] as string;
+    const selectList = sql.slice(0, sql.indexOf("FROM thoughts"));
+    for (const col of ["project", "class", "lesson", "session", "incorporated_into", "duplicate_of"]) {
+      expect(selectList).toContain(col);
+    }
+  });
+
+  it("filters class and lesson by EXACT column match, ANDed", async () => {
+    const { pool, mockQuery } = createMockPool();
+    mockQuery.mockResolvedValueOnce({ rows: [] });
+
+    await listThoughts(pool, { class: "seam-integrity", lesson: "open" });
+
+    const sql = mockQuery.mock.calls[0]![0] as string;
+    const params = mockQuery.mock.calls[0]![1] as unknown[];
+    expect(sql).toMatch(/class = \$\d+/);
+    expect(sql).toMatch(/lesson = \$\d+/);
+    expect(params).toContain("seam-integrity");
+    expect(params).toContain("open");
+    // equality, never the substring form
+    expect(params).not.toContain("%open%");
+  });
+
+  it("countThoughts applies the same class/lesson filters (total must match the pages)", async () => {
+    const { pool, mockQuery } = createMockPool();
+    mockQuery.mockResolvedValueOnce({ rows: [{ count: "0" }] });
+
+    await countThoughts(pool, { class: "x", lesson: "open" });
+
+    const sql = mockQuery.mock.calls[0]![0] as string;
+    expect(sql).toMatch(/class = \$\d+/);
+    expect(sql).toMatch(/lesson = \$\d+/);
+  });
+
   it("applies OFFSET for pagination", async () => {
     const { pool, mockQuery } = createMockPool();
     mockQuery.mockResolvedValueOnce({ rows: [] });
