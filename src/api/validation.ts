@@ -14,7 +14,9 @@ import {
   LESSON_VALUES,
   isLocationLike,
   isTagLine,
+  parseSourceSession,
   parseTagLine,
+  taglineSessionTiers,
   type LessonValue,
 } from "../db/tagline.js";
 
@@ -164,10 +166,65 @@ export function readTagFields(body: Record<string, unknown>): TagFields {
  *   A field the line does not state is inserted at the front, class first, so it is the
  *   first `class:` token the miners see.
  */
-export function applyTagFields(content: string, f: TagFields): string {
+export function applyTagFields(content: string, f: TagFields, stamp?: SessionStamp): string {
   const keys = Object.keys(f) as (keyof TagFields)[];
   if (keys.length === 0) return content;
+  return stampSession(renderTagFields(content, f, keys), stamp);
+}
 
+/**
+ * The capture session + its local date, for the `S<N> (<YYYY-MM-DD>)` element of the
+ * S204 tag line. `session` is null when `source` names none -- then nothing is stamped.
+ */
+export interface SessionStamp {
+  session: number | null;
+  date: string;
+}
+
+/**
+ * The estate's working timezone. The server runs in a UTC container, and an evening
+ * capture dated by UTC would carry TOMORROW's date (the S144 UTC-Friday trap).
+ */
+export const TAGLINE_TZ = process.env.OPENBRAIN_TAGLINE_TZ || "America/New_York";
+
+/** `YYYY-MM-DD` of `now` in `tz`. en-CA formats ISO-style. */
+export function localDate(now: Date = new Date(), tz: string = TAGLINE_TZ): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(now);
+}
+
+/** The stamp for a capture: session from `source` ONLY (S281 tier 1), never guessed. */
+export function sessionStampFor(source: string, now: Date = new Date()): SessionStamp {
+  return { session: parseSourceSession(source), date: localDate(now) };
+}
+
+/**
+ * *** S617 (workshop task_1797470250516): THE TYPED-FIELD RENDER DROPPED `S<N> (date)`. ***
+ * S615 rendered `class:x lesson:y — H`: the session COLUMN was right (derived from source)
+ * but line 1 carried no session, so every typed-field capture failed close_completeness's
+ * ob1_tagged check (1 of 6 at the S616 close) until rewritten by hand.
+ *
+ * Only stamps when line 1 states NO session token (explicit or bare): an author's own
+ * token is never overwritten or doubled. Only stamps a session `source` vouches for --
+ * the same value resolveSession puts in the column, so line 1 and the column agree by
+ * construction. A source naming no session (`mcp`) gets no stamp, not a guess.
+ * Placed immediately before the ` — ` headline separator, the S204 position.
+ */
+function stampSession(content: string, stamp?: SessionStamp): string {
+  if (!stamp || stamp.session === null) return content;
+  const nl = content.indexOf("\n");
+  const line1 = nl === -1 ? content : content.slice(0, nl);
+  const rest = nl === -1 ? "" : content.slice(nl);
+  const tiers = taglineSessionTiers(line1);
+  if (tiers.explicit !== null || tiers.bare !== null) return content;
+  const token = `S${stamp.session} (${stamp.date})`;
+  const sep = line1.indexOf(" — ");
+  const out = sep === -1 ? `${line1} ${token}` : `${line1.slice(0, sep)} ${token}${line1.slice(sep)}`;
+  return out + rest;
+}
+
+function renderTagFields(content: string, f: TagFields, keys: (keyof TagFields)[]): string {
   const nl = content.indexOf("\n");
   const line1 = nl === -1 ? content : content.slice(0, nl);
   const rest = nl === -1 ? "" : content.slice(nl);
@@ -353,11 +410,7 @@ export function validateCaptureInput(
   if (typeof rawContent !== "string" || rawContent.trim().length === 0) {
     throw new CaptureValidationError("content is required and must be a non-empty string");
   }
-  // S615 Option B: typed tag fields are rendered into line 1 BEFORE anything else reads
-  // the content, so the embedding, the dedup hash and the column parse all see one text.
-  const content = applyTagFields(rawContent, readTagFields(body));
-  warnings.push(...lessonWarnings(content));
-
+  // Resolved BEFORE the render (S617): the `S<N> (date)` stamp takes N from it.
   const source =
     body.source === undefined
       ? opts.defaultSource
@@ -366,6 +419,11 @@ export function validateCaptureInput(
         : (() => {
             throw new CaptureValidationError("source must be a non-empty string when provided");
           })();
+
+  // S615 Option B: typed tag fields are rendered into line 1 BEFORE anything else reads
+  // the content, so the embedding, the dedup hash and the column parse all see one text.
+  const content = applyTagFields(rawContent, readTagFields(body), sessionStampFor(source));
+  warnings.push(...lessonWarnings(content));
 
   // *** PROVENANCE IS LOST SILENTLY WITHOUT THIS. ***
   // `defaultSource` is a TRANSPORT name ("mcp", "api"), never a provenance
