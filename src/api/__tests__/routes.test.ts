@@ -213,8 +213,9 @@ describe("REST API Routes", () => {
     });
 
     expect(res.status).toBe(200);
-    expect(mockCaptureThought.mock.calls.at(-1)![1]).toBe(
-      "class:seam-integrity lesson:open — A HEADLINE\n\nbody",
+    // S617: the REST path carries the `S<N> (date)` stamp too, from the same source.
+    expect(mockCaptureThought.mock.calls.at(-1)![1]).toMatch(
+      /^class:seam-integrity lesson:open S615 \(\d{4}-\d{2}-\d{2}\) — A HEADLINE\n\nbody$/,
     );
     const body = (await res.json()) as { columns: Record<string, unknown> };
     expect(body.columns).toEqual({

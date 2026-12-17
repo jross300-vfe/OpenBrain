@@ -293,8 +293,77 @@ describe("validation: default-source warning (S291)", () => {
 });
 
 // ─── S615 Option B: typed tag fields + the lesson report ─────────────────────
-import { applyTagFields, readTagFields, lessonWarnings, storedColumns } from "../validation.js";
-import { parseTagLine } from "../../db/tagline.js";
+import {
+  applyTagFields, readTagFields, lessonWarnings, storedColumns, localDate, sessionStampFor,
+} from "../validation.js";
+import { parseTagLine, resolveSession } from "../../db/tagline.js";
+
+// ─── S617: typed-field captures carry `S<N> (date)` on line 1 ────────────────
+/**
+ * The close-out's ob1_tagged test, VERBATIM from claude-workshop Tools/closeout/run.py
+ * (_ob1_window_counts): `\b(?:S0*%d|session:0*%d)\b` against line 1. Pinned here so this
+ * suite fails if the render stops satisfying the reader that actually judges it.
+ */
+const runPyTagged = (content: string, n: number): boolean =>
+  new RegExp(`\\b(?:S0*${n}|session:0*${n})\\b`).test(content.split("\n")[0] ?? "");
+
+describe("S617 session stamp on typed-field captures", () => {
+  const opts = { defaultSource: "mcp", strict: false };
+
+  it("stamps S<N> (date) before the headline, and the close-out reader counts it", () => {
+    const r = validateCaptureInput(
+      { content: "HEADLINE\n\nbody", source: "session-617-clawdferret", class: "x", lesson: "open" },
+      opts,
+    );
+    expect(r.content).toBe(`class:x lesson:open S617 (${localDate()}) — HEADLINE\n\nbody`);
+    expect(runPyTagged(r.content, 617)).toBe(true);
+  });
+
+  it("line 1 and the session COLUMN agree: resolveSession reads the same N", () => {
+    for (const source of ["session-617-clawdferret", "clawdferret-S617", "cowork-s617"]) {
+      const r = validateCaptureInput({ content: "H", source, lesson: "n/a" }, opts);
+      expect(resolveSession(source, r.content)).toBe(617);
+      expect(parseTagLine(r.content).session).toBe(617);
+      expect(parseTagLine(r.content).lesson).toBe("n/a");
+    }
+  });
+
+  it("stamps NOTHING when source names no session -- never a guess", () => {
+    const r = validateCaptureInput({ content: "H", lesson: "open" }, opts); // source defaults to 'mcp'
+    expect(r.content).toBe("lesson:open — H");
+    expect(parseTagLine(r.content).session).toBeNull();
+  });
+
+  it("never overwrites or doubles a session the author already wrote", () => {
+    const stamp = { session: 617, date: "2026-12-16" };
+    expect(applyTagFields("lesson:open S616 — H", { class: "a" }, stamp)).toBe("class:a lesson:open S616 — H");
+    expect(applyTagFields("lesson:open session:S616 — H", { class: "a" }, stamp))
+      .toBe("class:a lesson:open session:S616 — H");
+  });
+
+  it("stamps an existing tag line that states no session, before its separator", () => {
+    const stamp = { session: 617, date: "2026-12-16" };
+    expect(applyTagFields("lesson:open — H\nbody", { class: "a" }, stamp))
+      .toBe("class:a lesson:open S617 (2026-12-16) — H\nbody");
+  });
+
+  it("leaves content untouched when no typed field is passed (hand-written lines are the author's)", () => {
+    expect(applyTagFields("H", {}, { session: 617, date: "2026-12-16" })).toBe("H");
+  });
+
+  it("dates in the estate's local zone, not UTC: 02:30Z on the 17th is still the 16th in New York", () => {
+    expect(localDate(new Date("2026-12-17T02:30:00Z"), "America/New_York")).toBe("2026-12-16");
+    expect(sessionStampFor("session-617-x", new Date("2026-12-17T02:30:00Z")).session).toBe(617);
+  });
+
+  it("batch items are stamped too (the close-out path)", () => {
+    const r = validateBatchInput(
+      { source: "session-617-clawdferret", thoughts: [{ content: "A", class: "c", lesson: "open" }] },
+      opts,
+    );
+    expect(runPyTagged(r.items[0]!.content, 617)).toBe(true);
+  });
+});
 
 describe("S615 typed tag fields", () => {
   const opts = { defaultSource: "test", strict: false };
@@ -304,7 +373,8 @@ describe("S615 typed tag fields", () => {
       { content: "A HEADLINE\n\nbody", source: "session-615-x", class: "seam-integrity", lesson: "open" },
       opts,
     );
-    expect(r.content).toBe("class:seam-integrity lesson:open — A HEADLINE\n\nbody");
+    // S617: the render now carries `S<N> (date)` too (see the S617 block below).
+    expect(r.content).toBe(`class:seam-integrity lesson:open S615 (${localDate()}) — A HEADLINE\n\nbody`);
     const t = parseTagLine(r.content);
     expect(t.class).toBe("seam-integrity");
     expect(t.lesson).toBe("open");
